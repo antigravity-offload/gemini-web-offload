@@ -1,0 +1,14 @@
+{
+  "name": "gemini-web-offload",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Antigravity plugin + Edge/Chrome MV3 extension + local MCP bridge to ask your logged-in Gemini Web tab directly (port 19223).",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "start": "node mcp/server.mjs"
+  }
+}

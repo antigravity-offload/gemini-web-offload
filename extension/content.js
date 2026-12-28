@@ -1,0 +1,531 @@
+(() => {
+  const ISLAND_ID = 'agy-gemini-web-island';
+  const SELECTORS = {
+    input: [
+      'div.ql-editor[role="textbox"][contenteditable="true"]',
+      'rich-textarea [contenteditable="true"]',
+      '[aria-label="为 Gemini 输入提示"]',
+      '[aria-label*="Enter a prompt"]',
+      '[contenteditable="true"][role="textbox"]',
+    ],
+    sendBtn: [
+      'button.send-button',
+      'button[aria-label="发送"]',
+      'button[aria-label="Send message"]',
+      'button[aria-label*="Send"]',
+    ],
+    stopBtn: [
+      'button.stop-button',
+      'button[aria-label*="停止"]',
+      'button[aria-label*="Stop"]',
+      'button[mattooltip*="停止"]',
+      'button[mattooltip*="Stop"]',
+      'button:has(mat-icon[fonticon="stop"])',
+      'button:has(.stop-icon)',
+    ],
+    modelResp: 'model-response, [data-test-id="model-response"]',
+    markdownPanel: '.markdown.markdown-main-panel, .model-response-text, message-content',
+  };
+
+  let islandState = { connected: false, paused: false, busy: false };
+  const jobs = new Map();
+
+  function sleep(ms) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'SW_SLEEP', ms }, () => {
+          if (chrome.runtime.lastError) {
+            setTimeout(resolve, ms);
+          } else {
+            resolve();
+          }
+        });
+      } catch {
+        setTimeout(resolve, ms);
+      }
+    });
+  }
+
+  function isVisible(el) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function findFirstVisible(selectors) {
+    for (const sel of selectors) {
+      const list = document.querySelectorAll(sel);
+      for (const el of list) {
+        if (isVisible(el)) return el;
+      }
+    }
+    return null;
+  }
+
+  function getResponses() {
+    return Array.from(document.querySelectorAll(SELECTORS.modelResp));
+  }
+
+  function extractResponseText(respEl) {
+    if (!respEl) return '';
+    const panel = respEl.querySelector(SELECTORS.markdownPanel) || respEl;
+    return String(panel.innerText || panel.textContent || '').trim();
+  }
+
+  function makeInputEvent(type, inputType, data) {
+    try {
+      return new InputEvent(type, {
+        inputType,
+        data: data ?? null,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      });
+    } catch {
+      return new Event(type, { bubbles: true, cancelable: true });
+    }
+  }
+
+  function getEditorPlainText(editor) {
+    return String(editor.innerText || editor.textContent || '').replace(/[\u200b-\u200d\ufeff]/g, '');
+  }
+
+  function moveCaretToEnd(editor) {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  // Borrowed from Gemini-Bridge: clear draft cleanly, then insert line-by-line
+  // with execCommand('insertText') + execCommand('insertParagraph') verifying
+  // actual length/block changes so Quill never drops lines or newlines.
+  function fillQuillEditor(editor, prompt) {
+    editor.focus();
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    if (typeof document.execCommand === 'function') {
+      try {
+        document.execCommand('delete', false);
+      } catch {
+        // ignore
+      }
+      if (getEditorPlainText(editor).trim().length > 0) {
+        try {
+          document.execCommand('selectAll', false);
+          document.execCommand('delete', false);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const lines = String(prompt).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (line.length > 0) {
+        let inserted = false;
+        if (typeof document.execCommand === 'function') {
+          try {
+            const beforeLen = getEditorPlainText(editor).length;
+            if (document.execCommand('insertText', false, line)) {
+              inserted = getEditorPlainText(editor).length > beforeLen;
+            }
+          } catch {
+            inserted = false;
+          }
+        }
+        if (!inserted) {
+          const target = editor.lastElementChild || editor;
+          if (target.firstChild && target.firstChild.nodeType === 1 && target.firstChild.tagName === 'BR') {
+            target.firstChild.remove();
+          }
+          target.appendChild(document.createTextNode(line));
+          moveCaretToEnd(editor);
+        }
+      }
+      if (i < lines.length - 1) {
+        const beforeBlocks = editor.children.length;
+        let broke = false;
+        if (typeof document.execCommand === 'function') {
+          try {
+            broke = Boolean(document.execCommand('insertParagraph', false));
+          } catch {
+            broke = false;
+          }
+        }
+        if (!broke || editor.children.length <= beforeBlocks) {
+          const p = document.createElement('p');
+          if (!lines[i + 1]) p.appendChild(document.createElement('br'));
+          editor.appendChild(p);
+          moveCaretToEnd(editor);
+        }
+      }
+    }
+
+    editor.dispatchEvent(makeInputEvent('input', 'insertText', prompt));
+    editor.dispatchEvent(new Event('change', { bubbles: true }));
+    return getEditorPlainText(editor);
+  }
+
+  function isButtonEnabled(btn) {
+    if (!btn) return false;
+    if (btn.disabled) return false;
+    if (btn.getAttribute('aria-disabled') === 'true') return false;
+    return true;
+  }
+
+  async function waitForInput(timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const el = findFirstVisible(SELECTORS.input);
+      if (el) return el;
+      await sleep(300);
+    }
+    throw new Error('Could not find Gemini Web prompt input box.');
+  }
+
+  async function submitPrompt(editor) {
+    for (let i = 0; i < 20; i += 1) {
+      const sendBtn = findFirstVisible(SELECTORS.sendBtn);
+      if (sendBtn && isButtonEnabled(sendBtn)) {
+        sendBtn.click();
+        return 'button';
+      }
+      await sleep(150);
+    }
+    // Keyboard Enter fallback
+    editor.focus();
+    editor.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }),
+    );
+    editor.dispatchEvent(
+      new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }),
+    );
+    return 'enter';
+  }
+
+  function getModeMenuButton() {
+    return (
+      findFirstVisible([
+        'button[data-test-id="bard-mode-menu-button"]',
+        'button[aria-label*="模式选择器"]',
+        'button[aria-label*="mode picker"]',
+        'button[aria-label*="Open mode"]',
+      ]) || null
+    );
+  }
+
+  function normalizeText(s) {
+    return String(s || '')
+      .toLowerCase()
+      .replace(/[\s_-]+/g, ' ')
+      .trim();
+  }
+
+  function getVisibleModeOptions() {
+    const raw = Array.from(
+      document.querySelectorAll(
+        '[role="menuitem"], [role="menuitemradio"], [role="option"], button.mat-mdc-menu-item, .cdk-overlay-pane button',
+      ),
+    ).filter(isVisible);
+    const seen = new Set();
+    const out = [];
+    for (const el of raw) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      const text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text) out.push({ el, text });
+    }
+    return out;
+  }
+
+  async function ensureModel(requestedModel) {
+    const target = String(requestedModel || '').trim();
+    if (!target) return { selected: null, status: 'skipped' };
+    const btn = getModeMenuButton();
+    if (!btn) {
+      return { selected: null, status: 'button_not_found', warning: 'Model picker button not found.' };
+    }
+
+    const currentText = String(btn.innerText || btn.getAttribute('aria-label') || '').trim();
+    const normTarget = normalizeText(target);
+    const normCurrent = normalizeText(currentText);
+    const targetTokens = normTarget.split(' ').filter(Boolean);
+
+    const matchesTarget = (label) => {
+      const n = normalizeText(label);
+      return n.includes(normTarget) || targetTokens.every((tok) => n.includes(tok));
+    };
+
+    if (matchesTarget(normCurrent)) {
+      return { selected: currentText, status: 'already_selected' };
+    }
+
+    btn.click();
+    let options = [];
+    for (let i = 0; i < 12; i += 1) {
+      await sleep(150);
+      options = getVisibleModeOptions();
+      if (options.length > 0) break;
+    }
+
+    if (options.length === 0) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return {
+        selected: currentText,
+        status: 'menu_empty',
+        warning: `Model menu opened but no options were detected for "${target}".`,
+      };
+    }
+
+    // Prefer exact/all-token match first, then first token (e.g. "neon") fallback
+    let match = options.find((o) => matchesTarget(o.text));
+    if (!match && targetTokens.length > 1) {
+      match = options.find((o) => normalizeText(o.text).includes(targetTokens[0]));
+    }
+
+    if (!match) {
+      const available = options.map((o) => o.text.slice(0, 60)).slice(0, 12);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return {
+        selected: currentText,
+        status: 'not_found',
+        availableOptions: available,
+        warning: `Model "${target}" not found. Available: ${available.join(' | ')}`,
+      };
+    }
+
+    match.el.click();
+    await sleep(350);
+    const afterBtn = getModeMenuButton();
+    const afterText = afterBtn ? String(afterBtn.innerText || '').replace(/\s+/g, ' ').trim() : match.text;
+    return { selected: afterText, matchedOption: match.text, status: 'switched' };
+  }
+
+  async function runAskJob(jobId, payload) {
+    const job = jobs.get(jobId);
+    const timeoutMs = Number(payload.timeoutMs || 180000);
+    const startedAt = Date.now();
+    try {
+      const editor = await waitForInput(15000);
+      let modelResult = null;
+      if (payload.model) {
+        job.debug = { phase: 'selecting_model', targetModel: payload.model };
+        modelResult = await ensureModel(payload.model);
+      }
+
+      const initialCount = getResponses().length;
+      const initialLastText = initialCount > 0 ? extractResponseText(getResponses()[initialCount - 1]) : '';
+
+      job.debug = { phase: 'filling', initialCount, modelResult };
+      fillQuillEditor(editor, payload.prompt);
+      await sleep(250);
+
+      job.debug = { phase: 'sending', initialCount, modelResult };
+      const submitMethod = await submitPrompt(editor);
+
+      // Wait for new response or text change
+      const deadline = startedAt + timeoutMs;
+      let lastText = '';
+      let stableTicks = 0;
+      let sawNewTurn = false;
+
+      while (Date.now() < deadline) {
+        await sleep(600);
+        const responses = getResponses();
+        const count = responses.length;
+        const currentResp = count > 0 ? responses[count - 1] : null;
+        const currentText = extractResponseText(currentResp);
+        const stopVisible =
+          Boolean(findFirstVisible(SELECTORS.stopBtn)) ||
+          Boolean(currentResp && currentResp.getAttribute('aria-busy') === 'true') ||
+          Boolean(currentResp && currentResp.querySelector('[aria-busy="true"], mat-progress-bar, .typing-indicator'));
+
+        if (count > initialCount || (currentText && currentText !== initialLastText)) {
+          sawNewTurn = true;
+        }
+
+        job.debug = {
+          phase: sawNewTurn ? 'streaming' : 'waiting',
+          initialCount,
+          count,
+          stopVisible,
+          textLen: currentText.length,
+          stableTicks,
+          submitMethod,
+          modelResult,
+        };
+
+        const endsIncomplete = /[，,：:、；;（(]$/.test(currentText);
+        const requiredStable = endsIncomplete ? 10 : 6;
+
+        if (sawNewTurn && currentText.length > 0 && !stopVisible) {
+          if (currentText === lastText) {
+            stableTicks += 1;
+            if (stableTicks >= requiredStable) {
+              job.status = 'done';
+              job.result = {
+                text: currentText,
+                url: location.href,
+                elapsedMs: Date.now() - startedAt,
+                submitMethod,
+                model: modelResult?.selected || null,
+                ...(modelResult?.warning ? { warnings: [modelResult.warning] } : {}),
+                ...(modelResult?.availableOptions ? { availableModels: modelResult.availableOptions } : {}),
+              };
+              return;
+            }
+          } else {
+            lastText = currentText;
+            stableTicks = 0;
+          }
+        } else {
+          lastText = currentText;
+          stableTicks = 0;
+        }
+      }
+
+      throw new Error(`Timed out waiting for Gemini Web reply (${JSON.stringify(job.debug || {})}).`);
+    } catch (err) {
+      job.status = 'error';
+      job.error = err?.message || String(err);
+    }
+  }
+
+  function buildStatus(probeDom = false) {
+    const inputEl = findFirstVisible(SELECTORS.input);
+    const sendBtn = findFirstVisible(SELECTORS.sendBtn);
+    const stopBtn = findFirstVisible(SELECTORS.stopBtn);
+    const responses = getResponses();
+    const out = {
+      url: location.href,
+      title: document.title,
+      inputReady: Boolean(inputEl),
+      sendReady: Boolean(sendBtn),
+      generating: Boolean(stopBtn),
+      responseCount: responses.length,
+    };
+    if (probeDom) {
+      const buttons = Array.from(document.querySelectorAll('button')).filter(isVisible);
+      const modelCandidates = buttons
+        .map((b) => ({
+          text: String(b.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 80),
+          aria: b.getAttribute('aria-label'),
+          testId: b.getAttribute('data-test-id'),
+        }))
+        .filter((b) => /neon|flash|pro|thinking|model|模式|模型|argon|carbon|hydrogen/i.test(`${b.text} ${b.aria || ''} ${b.testId || ''}`))
+        .slice(0, 10);
+      out.probe = {
+        inputTag: inputEl ? `${inputEl.tagName.toLowerCase()}.${inputEl.className}` : null,
+        sendAria: sendBtn ? sendBtn.getAttribute('aria-label') : null,
+        stopAria: stopBtn ? stopBtn.getAttribute('aria-label') : null,
+        modelCandidates,
+      };
+    }
+    return out;
+  }
+
+  function renderIsland() {
+    let el = document.getElementById(ISLAND_ID);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = ISLAND_ID;
+      el.innerHTML = [
+        '<span class="agy-dot" data-state="offline"></span>',
+        '<span class="agy-label">Gemini Web 外脑</span>',
+        '<span class="agy-status">未连接</span>',
+        '<button type="button" class="agy-btn">暂停</button>',
+      ].join('');
+      const btn = el.querySelector('.agy-btn');
+      btn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ type: 'TOGGLE_PAUSE' }, (res) => {
+          if (res) {
+            islandState = res;
+            renderIsland();
+          }
+        });
+      });
+      document.documentElement.appendChild(el);
+    }
+
+    const dot = el.querySelector('.agy-dot');
+    const status = el.querySelector('.agy-status');
+    const btn = el.querySelector('.agy-btn');
+
+    if (islandState.paused) {
+      dot.dataset.state = 'paused';
+      status.textContent = '已暂停';
+      btn.textContent = '恢复';
+    } else if (islandState.busy) {
+      dot.dataset.state = 'busy';
+      status.textContent = '生成中…';
+      btn.textContent = '暂停';
+    } else if (islandState.connected) {
+      dot.dataset.state = 'online';
+      status.textContent = '就绪';
+      btn.textContent = '暂停';
+    } else {
+      dot.dataset.state = 'offline';
+      status.textContent = '未连接';
+      btn.textContent = '暂停';
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg.type === 'PING') {
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'ISLAND_STATE') {
+      islandState = msg;
+      renderIsland();
+      sendResponse({ ok: true });
+      return;
+    }
+    if (msg.type === 'STATUS') {
+      sendResponse(buildStatus(Boolean(msg.probeDom)));
+      return;
+    }
+    if (msg.type === 'ASK_START') {
+      const { jobId, payload } = msg;
+      jobs.set(jobId, { status: 'running', debug: { phase: 'init' } });
+      runAskJob(jobId, payload);
+      sendResponse({ accepted: true });
+      return;
+    }
+    if (msg.type === 'ASK_POLL') {
+      const job = jobs.get(msg.jobId);
+      if (!job) {
+        sendResponse({ status: 'error', error: 'Unknown jobId' });
+        return;
+      }
+      sendResponse(job);
+      if (job.status === 'done' || job.status === 'error') {
+        jobs.delete(msg.jobId);
+      }
+      return;
+    }
+  });
+
+  renderIsland();
+  chrome.runtime.sendMessage({ type: 'GET_ISLAND_STATE' }, (res) => {
+    if (res) {
+      islandState = res;
+      renderIsland();
+    }
+  });
+})();

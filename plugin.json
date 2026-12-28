@@ -1,0 +1,13 @@
+{
+  "name": "gemini-web-offload",
+  "displayName": "Gemini Web Offload",
+  "version": "1.0.0",
+  "author": "Ar4shi",
+  "homepage": "https://github.com/antigravity-offload/gemini-web-offload",
+  "repository": "https://github.com/antigravity-offload/gemini-web-offload",
+  "description": "Zero-dependency Antigravity plugin + Chrome/Edge MV3 extension + MCP bridge (port 19223) to send prompts to your logged-in Gemini Web tab and return responses directly.",
+  "suggestedPrompts": [
+    "检查 Gemini Web 外脑状态与当前页面控件",
+    "用 Gemini Web 外脑总结一下当前问题"
+  ]
+}
