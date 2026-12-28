@@ -322,11 +322,9 @@
     const startedAt = Date.now();
     try {
       const editor = await waitForInput(15000);
-      let modelResult = null;
-      if (payload.model) {
-        job.debug = { phase: 'selecting_model', targetModel: payload.model };
-        modelResult = await ensureModel(payload.model);
-      }
+      const targetModel = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : 'Neon High';
+      job.debug = { phase: 'selecting_model', targetModel };
+      const modelResult = await ensureModel(targetModel);
 
       const initialCount = getResponses().length;
       const initialLastText = initialCount > 0 ? extractResponseText(getResponses()[initialCount - 1]) : '';
