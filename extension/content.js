@@ -253,67 +253,166 @@
     return out;
   }
 
+  function parseModelSpec(requestedModel) {
+    const raw = String(requestedModel || '').trim();
+    const norm = normalizeText(raw);
+    let thinkingLevel = null;
+    if (/\bhigh\b|高|超级详尽/.test(norm)) thinkingLevel = 'high';
+    else if (/\bmedium\b|\bmed\b|中|深度适中/.test(norm)) thinkingLevel = 'medium';
+    else if (/\blow\b|低|快速/.test(norm)) thinkingLevel = 'low';
+
+    let baseModel = raw
+      .replace(/\b(high|medium|med|low)\b/gi, '')
+      .replace(/(高|中|低|超级详尽|深度适中|快速)/g, '')
+      .trim();
+    if (!baseModel) baseModel = raw;
+    return { baseModel, thinkingLevel };
+  }
+
+  function matchThinkingOption(optionText, thinkingLevel) {
+    const n = normalizeText(optionText);
+    if (thinkingLevel === 'high') return n.startsWith('高') || n.includes('超级详尽') || /\bhigh\b/.test(n);
+    if (thinkingLevel === 'medium') return n.startsWith('中') || n.includes('深度适中') || /\bmedium\b/.test(n);
+    if (thinkingLevel === 'low') return n.startsWith('低') || n.includes('快速') || /\blow\b/.test(n);
+    return false;
+  }
+
+  async function openModeMenu() {
+    const btn = getModeMenuButton();
+    if (!btn) return null;
+    btn.click();
+    for (let i = 0; i < 12; i += 1) {
+      await sleep(150);
+      const options = getVisibleModeOptions();
+      if (options.length > 0) return options;
+    }
+    return [];
+  }
+
+  function closeOpenMenu() {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.body.click();
+  }
+
   async function ensureModel(requestedModel) {
-    const target = String(requestedModel || '').trim();
-    if (!target) return { selected: null, status: 'skipped' };
+    const { baseModel, thinkingLevel } = parseModelSpec(requestedModel);
+    if (!baseModel) return { selected: null, status: 'skipped' };
+
     const btn = getModeMenuButton();
     if (!btn) {
       return { selected: null, status: 'button_not_found', warning: 'Model picker button not found.' };
     }
 
     const currentText = String(btn.innerText || btn.getAttribute('aria-label') || '').trim();
-    const normTarget = normalizeText(target);
-    const normCurrent = normalizeText(currentText);
-    const targetTokens = normTarget.split(' ').filter(Boolean);
+    const normBase = normalizeText(baseModel);
+    let modeStatus = 'already_selected';
+    let finalModelText = currentText;
 
-    const matchesTarget = (label) => {
-      const n = normalizeText(label);
-      return n.includes(normTarget) || targetTokens.every((tok) => n.includes(tok));
-    };
-
-    if (matchesTarget(normCurrent)) {
-      return { selected: currentText, status: 'already_selected' };
+    // Step 1: Ensure base model (e.g. Neon)
+    if (!normalizeText(currentText).includes(normBase)) {
+      const options = await openModeMenu();
+      if (!options || options.length === 0) {
+        closeOpenMenu();
+        return {
+          selected: currentText,
+          status: 'menu_empty',
+          warning: `Model menu opened but no options were detected for "${baseModel}".`,
+        };
+      }
+      const match = options.find((o) => normalizeText(o.text).includes(normBase));
+      if (!match) {
+        const available = options.map((o) => o.text.slice(0, 60)).slice(0, 12);
+        closeOpenMenu();
+        return {
+          selected: currentText,
+          status: 'not_found',
+          availableOptions: available,
+          warning: `Model "${baseModel}" not found. Available: ${available.join(' | ')}`,
+        };
+      }
+      match.el.click();
+      await sleep(350);
+      const afterBtn = getModeMenuButton();
+      finalModelText = afterBtn ? String(afterBtn.innerText || '').replace(/\s+/g, ' ').trim() : match.text;
+      modeStatus = 'switched';
     }
 
-    btn.click();
-    let options = [];
+    // Step 2: Ensure thinking level submenu (e.g. 思考等级 -> 高 / 超级详尽)
+    if (!thinkingLevel) {
+      return { selected: finalModelText, status: modeStatus };
+    }
+
+    const menuOptions = await openModeMenu();
+    if (!menuOptions || menuOptions.length === 0) {
+      return {
+        selected: finalModelText,
+        status: modeStatus,
+        thinkingLevel: null,
+        warning: 'Could not reopen mode menu to set thinking level.',
+      };
+    }
+
+    const thinkingTrigger = menuOptions.find((o) => /思考等级|thinking level|reasoning/i.test(o.text));
+    if (!thinkingTrigger) {
+      closeOpenMenu();
+      return {
+        selected: finalModelText,
+        status: modeStatus,
+        thinkingLevel: null,
+        warning: 'Thinking level submenu item (思考等级) not found.',
+      };
+    }
+
+    // Hover + click trigger to open side submenu
+    const trigEl = thinkingTrigger.el;
+    const beforeTexts = new Set(menuOptions.map((o) => o.text));
+    for (const evtType of ['pointerenter', 'mouseenter', 'mouseover']) {
+      trigEl.dispatchEvent(new MouseEvent(evtType, { bubbles: true, cancelable: true }));
+    }
+    trigEl.click();
+
+    let subOptions = [];
     for (let i = 0; i < 12; i += 1) {
       await sleep(150);
-      options = getVisibleModeOptions();
-      if (options.length > 0) break;
+      const all = getVisibleModeOptions();
+      const fresh = all.filter((o) => !beforeTexts.has(o.text) && matchThinkingOption(o.text, thinkingLevel));
+      if (fresh.length > 0) {
+        subOptions = all;
+        break;
+      }
+      // Also accept if already visible in DOM
+      if (all.some((o) => matchThinkingOption(o.text, thinkingLevel))) {
+        subOptions = all;
+        break;
+      }
     }
 
-    if (options.length === 0) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const levelMatch = subOptions.find((o) => matchThinkingOption(o.text, thinkingLevel));
+    if (!levelMatch) {
+      const available = subOptions.map((o) => o.text.slice(0, 60)).slice(0, 12);
+      closeOpenMenu();
       return {
-        selected: currentText,
-        status: 'menu_empty',
-        warning: `Model menu opened but no options were detected for "${target}".`,
-      };
-    }
-
-    // Prefer exact/all-token match first, then first token (e.g. "neon") fallback
-    let match = options.find((o) => matchesTarget(o.text));
-    if (!match && targetTokens.length > 1) {
-      match = options.find((o) => normalizeText(o.text).includes(targetTokens[0]));
-    }
-
-    if (!match) {
-      const available = options.map((o) => o.text.slice(0, 60)).slice(0, 12);
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      return {
-        selected: currentText,
-        status: 'not_found',
+        selected: finalModelText,
+        status: modeStatus,
+        thinkingLevel: null,
         availableOptions: available,
-        warning: `Model "${target}" not found. Available: ${available.join(' | ')}`,
+        warning: `Thinking level "${thinkingLevel}" not found. Available: ${available.join(' | ')}`,
       };
     }
 
-    match.el.click();
-    await sleep(350);
-    const afterBtn = getModeMenuButton();
-    const afterText = afterBtn ? String(afterBtn.innerText || '').replace(/\s+/g, ' ').trim() : match.text;
-    return { selected: afterText, matchedOption: match.text, status: 'switched' };
+    levelMatch.el.click();
+    await sleep(300);
+    // Ensure menu closes cleanly
+    if (getVisibleModeOptions().length > 0) {
+      closeOpenMenu();
+      await sleep(150);
+    }
+
+    return {
+      selected: `${finalModelText} (${thinkingLevel})`,
+      thinkingLevel: levelMatch.text,
+      status: modeStatus === 'switched' ? 'switched_model_and_level' : 'set_thinking_level',
+    };
   }
 
   async function runAskJob(jobId, payload) {
