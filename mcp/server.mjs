@@ -59,8 +59,8 @@ const TOOLS = [
         },
         timeoutMs: {
           type: 'number',
-          description: 'Maximum time in milliseconds to wait for Gemini response (default 180000).',
-          default: 180000,
+          description: 'Maximum time in milliseconds to wait for Gemini response (default 300000).',
+          default: 300000,
         },
       },
       required: ['prompt'],
@@ -83,7 +83,7 @@ function logErr(msg) {
   process.stderr.write(`[gemini-web-offload] ${msg}\n`);
 }
 
-function sendExtRequest(action, payload = {}, timeoutMs = 180000) {
+function sendExtRequest(action, payload = {}, timeoutMs = 300000) {
   if (!activeExtWs || activeExtWs.closed) {
     return Promise.reject(
       new Error(
@@ -140,7 +140,7 @@ async function handleToolLocal(name, args = {}) {
     if (!prompt.trim()) {
       throw new Error('prompt must be a non-empty string.');
     }
-    const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 180000, 10000), 600000);
+    const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 300000, 10000), 600000);
     const res = await sendExtRequest(
       'ask_gemini',
       {

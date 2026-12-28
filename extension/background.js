@@ -292,7 +292,7 @@ async function handleHubRequest(action, payload) {
         throw new Error(startRes?.error || 'Gemini Web tab rejected ASK_START.');
       }
 
-      const timeoutMs = Number(payload.timeoutMs || 180000);
+      const timeoutMs = Number(payload.timeoutMs || 300000);
       const deadline = Date.now() + timeoutMs + 20000;
       let lastDebug = null;
 

@@ -417,7 +417,7 @@
 
   async function runAskJob(jobId, payload) {
     const job = jobs.get(jobId);
-    const timeoutMs = Number(payload.timeoutMs || 180000);
+    const timeoutMs = Number(payload.timeoutMs || 300000);
     const startedAt = Date.now();
     try {
       const editor = await waitForInput(15000);

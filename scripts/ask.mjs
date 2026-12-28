@@ -14,7 +14,7 @@ function parseArgs(argv) {
     promptFile: '',
     model: '',
     outputPath: '',
-    timeoutMs: 180000,
+    timeoutMs: 300000,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -25,13 +25,13 @@ function parseArgs(argv) {
     else if (a === '--promptFile') out.promptFile = argv[++i] || '';
     else if (a === '--model') out.model = argv[++i] || '';
     else if (a === '--outputPath') out.outputPath = argv[++i] || '';
-    else if (a === '--timeoutMs') out.timeoutMs = Number(argv[++i] || 180000);
+    else if (a === '--timeoutMs') out.timeoutMs = Number(argv[++i] || 300000);
     else if (a === '--help' || a === '-h') {
       console.log(
         [
           'Usage:',
           '  node scripts/ask.mjs --status [--probeDom]',
-          '  node scripts/ask.mjs --prompt "..." [--newChat] [--outputPath "/abs/path.md"] [--timeoutMs 180000]',
+          '  node scripts/ask.mjs --prompt "..." [--newChat] [--outputPath "/abs/path.md"] [--timeoutMs 300000]',
           '  node scripts/ask.mjs --promptFile "/abs/prompt.txt" [--newChat] [--outputPath "/abs/path.md"]',
         ].join('\n'),
       );
