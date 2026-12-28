@@ -158,16 +158,22 @@
         }
       }
       if (i < lines.length - 1) {
+        // Use insertLineBreak instead of insertParagraph: Gemini Web's Quill
+        // editor can treat insertParagraph like pressing Enter and submit early.
         const beforeBlocks = editor.children.length;
+        const beforeTextLen = getEditorPlainText(editor).length;
         let broke = false;
         if (typeof document.execCommand === 'function') {
           try {
-            broke = Boolean(document.execCommand('insertParagraph', false));
+            broke = Boolean(document.execCommand('insertLineBreak', false));
           } catch {
             broke = false;
           }
         }
-        if (!broke || editor.children.length <= beforeBlocks) {
+        if (
+          !broke ||
+          (editor.children.length <= beforeBlocks && getEditorPlainText(editor).length <= beforeTextLen)
+        ) {
           const p = document.createElement('p');
           if (!lines[i + 1]) p.appendChild(document.createElement('br'));
           editor.appendChild(p);
@@ -298,7 +304,13 @@
     const { baseModel, thinkingLevel } = parseModelSpec(requestedModel);
     if (!baseModel) return { selected: null, status: 'skipped' };
 
-    const btn = getModeMenuButton();
+    let btn = getModeMenuButton();
+    if (!btn) {
+      for (let i = 0; i < 10 && !btn; i += 1) {
+        await sleep(300);
+        btn = getModeMenuButton();
+      }
+    }
     if (!btn) {
       return { selected: null, status: 'button_not_found', warning: 'Model picker button not found.' };
     }
@@ -447,10 +459,15 @@
         const count = responses.length;
         const currentResp = count > 0 ? responses[count - 1] : null;
         const currentText = extractResponseText(currentResp);
-        const stopVisible =
-          Boolean(findFirstVisible(SELECTORS.stopBtn)) ||
-          Boolean(currentResp && currentResp.getAttribute('aria-busy') === 'true') ||
-          Boolean(currentResp && currentResp.querySelector('[aria-busy="true"], mat-progress-bar, .typing-indicator'));
+        const stopBtnVisible = Boolean(findFirstVisible(SELECTORS.stopBtn));
+        const busyVisible = Boolean(
+          currentResp &&
+            (currentResp.getAttribute('aria-busy') === 'true' ||
+              Array.from(
+                currentResp.querySelectorAll('[aria-busy="true"], mat-progress-bar, .typing-indicator'),
+              ).some(isVisible)),
+        );
+        const stopVisible = stopBtnVisible || busyVisible;
 
         if (count > initialCount || (currentText && currentText !== initialLastText)) {
           sawNewTurn = true;
@@ -461,6 +478,8 @@
           initialCount,
           count,
           stopVisible,
+          stopBtnVisible,
+          busyVisible,
           textLen: currentText.length,
           stableTicks,
           submitMethod,
@@ -470,10 +489,11 @@
         const endsIncomplete = /[，,：:、；;（(]$/.test(currentText);
         const requiredStable = endsIncomplete ? 10 : 6;
 
-        if (sawNewTurn && currentText.length > 0 && !stopVisible) {
+        if (sawNewTurn && currentText.length > 0 && (!stopVisible || !stopBtnVisible)) {
           if (currentText === lastText) {
             stableTicks += 1;
-            if (stableTicks >= requiredStable) {
+            const threshold = stopVisible ? requiredStable * 2 : requiredStable;
+            if (stableTicks >= threshold) {
               job.status = 'done';
               job.result = {
                 text: currentText,
