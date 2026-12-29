@@ -16,6 +16,35 @@ const SERVER_INFO = {
 
 const DEFAULT_MODEL = process.env.GEMINI_WEB_DEFAULT_MODEL || 'Neon High';
 
+const EXT_TO_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+function loadLocalImages(imagePaths) {
+  if (!Array.isArray(imagePaths) || imagePaths.length === 0) return [];
+  const out = [];
+  for (const rawPath of imagePaths) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
+    const resolved = path.resolve(rawPath.trim());
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Image file not found: ${resolved}`);
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mimeType = EXT_TO_MIME[ext] || 'image/png';
+    const buf = fs.readFileSync(resolved);
+    out.push({
+      name: path.basename(resolved),
+      mimeType,
+      base64: buf.toString('base64'),
+    });
+  }
+  return out;
+}
+
 const TOOLS = [
   {
     name: 'get_gemini_web_status',
@@ -56,6 +85,11 @@ const TOOLS = [
         outputPath: {
           type: 'string',
           description: 'Optional absolute path to write the response text/markdown to disk.',
+        },
+        imagePaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional local absolute file paths of images to upload/attach to the Gemini Web prompt.',
         },
         timeoutMs: {
           type: 'number',
@@ -141,12 +175,14 @@ async function handleToolLocal(name, args = {}) {
       throw new Error('prompt must be a non-empty string.');
     }
     const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 300000, 10000), 600000);
+    const images = loadLocalImages(args.imagePaths);
     const res = await sendExtRequest(
       'ask_gemini',
       {
         prompt,
         model: typeof args.model === 'string' && args.model.trim() ? args.model.trim() : DEFAULT_MODEL,
         newChat: Boolean(args.newChat),
+        images,
         timeoutMs,
       },
       timeoutMs + 25000,
@@ -210,7 +246,7 @@ function startBridgeServer() {
         let body = '';
         req.on('data', (chunk) => {
           body += chunk;
-          if (body.length > 16 * 1024 * 1024) {
+          if (body.length > 64 * 1024 * 1024) {
             req.destroy();
           }
         });

@@ -217,6 +217,72 @@
     return true;
   }
 
+  function base64ToFile(base64, name, mimeType) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new File([bytes], name || 'image.png', { type: mimeType || 'image/png' });
+  }
+
+  function countImagePreviews() {
+    return document.querySelectorAll(
+      'uploader-file-preview, .file-preview, [class*="file-preview"], [class*="image-preview"], [data-test-id*="image-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"]',
+    ).length;
+  }
+
+  async function attachImages(editor, images) {
+    if (!Array.isArray(images) || images.length === 0) return { ok: true, count: 0 };
+
+    const files = images.map((img) => base64ToFile(img.base64, img.name, img.mimeType));
+    const dt = new DataTransfer();
+    for (const f of files) dt.items.add(f);
+
+    const beforePreviews = countImagePreviews();
+    const beforeImgs = document.querySelectorAll('img').length;
+
+    // Strategy 1: Paste event directly on the Quill editor (supported natively by Gemini Web without opening OS picker)
+    editor.focus();
+    const pasteEvt = new ClipboardEvent('paste', {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    editor.dispatchEvent(pasteEvt);
+
+    let attached = false;
+    const deadline = Date.now() + 2800;
+    while (Date.now() < deadline) {
+      await sleep(300);
+      if (countImagePreviews() > beforePreviews || document.querySelectorAll('img').length > beforeImgs) {
+        attached = true;
+        break;
+      }
+    }
+
+    // Strategy 2: Fallback to any existing hidden <input type="file">
+    if (!attached) {
+      const fileInput = Array.from(document.querySelectorAll('input[type="file"]')).find((inp) => !inp.disabled);
+      if (fileInput) {
+        try {
+          fileInput.files = dt.files;
+          fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+          await sleep(1200);
+          attached = countImagePreviews() > beforePreviews || document.querySelectorAll('img').length > beforeImgs;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Brief extra settle wait so upload progress finishes before clicking Send
+    if (attached) {
+      await sleep(900);
+    }
+    return { ok: attached, count: files.length, method: attached ? 'paste_or_input' : 'unconfirmed' };
+  }
+
   async function waitForInput(timeoutMs = 15000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -475,9 +541,15 @@
       const initialCount = getResponses().length;
       const initialLastText = initialCount > 0 ? extractResponseText(getResponses()[initialCount - 1]) : '';
 
-      job.debug = { phase: 'filling', initialCount, modelResult };
+      let attachResult = null;
+      if (Array.isArray(payload.images) && payload.images.length > 0) {
+        job.debug = { phase: 'attaching_images', count: payload.images.length, modelResult };
+        attachResult = await attachImages(editor, payload.images);
+      }
+
+      job.debug = { phase: 'filling', initialCount, modelResult, attachResult };
       fillQuillEditor(editor, payload.prompt);
-      await sleep(250);
+      await sleep(300);
 
       job.debug = { phase: 'sending', initialCount, modelResult };
       const submitMethod = await submitPrompt(editor);
