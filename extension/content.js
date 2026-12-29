@@ -30,30 +30,53 @@
   let islandState = { connected: false, paused: false, busy: false };
   const jobs = new Map();
 
+  function flushBgFrames() {
+    try {
+      window.dispatchEvent(new Event('__agy_flush_raf'));
+    } catch {
+      // ignore
+    }
+  }
+
   function sleep(ms) {
     return new Promise((resolve) => {
+      const done = () => {
+        flushBgFrames();
+        resolve();
+      };
       try {
         chrome.runtime.sendMessage({ type: 'SW_SLEEP', ms }, () => {
           if (chrome.runtime.lastError) {
-            setTimeout(resolve, ms);
+            setTimeout(done, ms);
           } else {
-            resolve();
+            done();
           }
         });
       } catch {
-        setTimeout(resolve, ms);
+        setTimeout(done, ms);
       }
     });
   }
 
   function isVisible(el) {
-    if (!el || !el.getBoundingClientRect) return false;
+    if (!el || !el.isConnected || !el.getBoundingClientRect) return false;
     const style = window.getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
       return false;
     }
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
+    if (r.width > 0 && r.height > 0) return true;
+    // Fallback when tab/window is minimized or zero-sized in background
+    if (window.innerWidth === 0 || window.innerHeight === 0) {
+      let cur = el.parentElement;
+      while (cur && cur.nodeType === 1) {
+        const st = window.getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    }
+    return false;
   }
 
   function findFirstVisible(selectors) {
@@ -354,6 +377,18 @@
       return { selected: finalModelText, status: modeStatus };
     }
 
+    // Skip reopening the menu if the button label already reflects the desired thinking level (e.g. "Neon 高")
+    const levelAlreadyInLabel =
+      (thinkingLevel === 'high' && /(?:^|\s)高(?:\s|$)|\bhigh\b|超级详尽/i.test(finalModelText)) ||
+      (thinkingLevel === 'medium' && /(?:^|\s)中(?:\s|$)|\bmedium\b|深度适中/i.test(finalModelText)) ||
+      (thinkingLevel === 'low' && /(?:^|\s)低(?:\s|$)|\blow\b|快速/i.test(finalModelText));
+    if (levelAlreadyInLabel) {
+      return {
+        selected: `${finalModelText} (${thinkingLevel})`,
+        status: modeStatus === 'switched' ? 'switched_model_and_level' : 'already_selected',
+      };
+    }
+
     const menuOptions = await openModeMenu();
     if (!menuOptions || menuOptions.length === 0) {
       return {
@@ -550,6 +585,8 @@
         inputTag: inputEl ? `${inputEl.tagName.toLowerCase()}.${inputEl.className}` : null,
         sendAria: sendBtn ? sendBtn.getAttribute('aria-label') : null,
         stopAria: stopBtn ? stopBtn.getAttribute('aria-label') : null,
+        keepaliveLoaded: document.documentElement?.dataset?.agyKeepalive === '1',
+        keepaliveFlushes: Number(document.documentElement?.dataset?.agyKeepaliveFlushes || 0),
         modelCandidates,
       };
     }

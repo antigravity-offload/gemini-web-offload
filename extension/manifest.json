@@ -11,6 +11,12 @@
   "content_scripts": [
     {
       "matches": ["https://gemini.google.com/*"],
+      "js": ["bg-keepalive.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
       "js": ["content.js"],
       "css": ["island.css"],
       "run_at": "document_idle"
