@@ -261,7 +261,34 @@
       }
     }
 
-    // Strategy 2: Fallback to any existing hidden <input type="file">
+    // Strategy 2: Drag & drop event on the input container
+    if (!attached) {
+      const dropTarget =
+        editor.closest('rich-textarea, .input-area-container, form, .text-input-field') || editor;
+      for (const evtType of ['dragenter', 'dragover', 'drop']) {
+        try {
+          dropTarget.dispatchEvent(
+            new DragEvent(evtType, {
+              bubbles: true,
+              cancelable: true,
+              dataTransfer: dt,
+            }),
+          );
+        } catch {
+          // ignore
+        }
+      }
+      const dropDeadline = Date.now() + 2200;
+      while (Date.now() < dropDeadline) {
+        await sleep(300);
+        if (countImagePreviews() > beforePreviews || document.querySelectorAll('img').length > beforeImgs) {
+          attached = true;
+          break;
+        }
+      }
+    }
+
+    // Strategy 3: Fallback to any existing hidden <input type="file">
     if (!attached) {
       const fileInput = Array.from(document.querySelectorAll('input[type="file"]')).find((inp) => !inp.disabled);
       if (fileInput) {
@@ -280,7 +307,7 @@
     if (attached) {
       await sleep(900);
     }
-    return { ok: attached, count: files.length, method: attached ? 'paste_or_input' : 'unconfirmed' };
+    return { ok: attached, count: files.length, method: attached ? 'attached' : 'unconfirmed' };
   }
 
   async function waitForInput(timeoutMs = 15000) {
@@ -608,6 +635,7 @@
                 elapsedMs: Date.now() - startedAt,
                 submitMethod,
                 model: modelResult?.selected || null,
+                ...(attachResult ? { attachResult } : {}),
                 ...(modelResult?.warning ? { warnings: [modelResult.warning] } : {}),
                 ...(modelResult?.availableOptions ? { availableModels: modelResult.availableOptions } : {}),
               };
