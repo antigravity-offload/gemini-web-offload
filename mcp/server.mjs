@@ -22,6 +22,20 @@ const EXT_TO_MIME = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.md': 'text/markdown',
+  '.txt': 'text/plain',
+  '.java': 'text/plain',
+  '.ts': 'text/plain',
+  '.tsx': 'text/plain',
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.json': 'application/json',
+  '.xml': 'application/xml',
+  '.sql': 'text/plain',
+  '.yml': 'text/yaml',
+  '.yaml': 'text/yaml',
+  '.csv': 'text/csv',
+  '.pdf': 'application/pdf',
 };
 
 function loadLocalImages(imagePaths) {
@@ -175,7 +189,11 @@ async function handleToolLocal(name, args = {}) {
       throw new Error('prompt must be a non-empty string.');
     }
     const timeoutMs = Math.min(Math.max(Number(args.timeoutMs) || 300000, 10000), 600000);
-    const images = loadLocalImages(args.imagePaths);
+    const combinedPaths = [
+      ...(Array.isArray(args.imagePaths) ? args.imagePaths : []),
+      ...(Array.isArray(args.filePaths) ? args.filePaths : []),
+    ];
+    const images = loadLocalImages(combinedPaths);
     const res = await sendExtRequest(
       'ask_gemini',
       {

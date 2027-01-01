@@ -156,7 +156,25 @@
       }
     }
 
-    const lines = String(prompt).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const normalized = String(prompt).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const lines = normalized.split('\n');
+    // Fast path for long prompts (>20 lines): batch insert via DocumentFragment instead of N execCommand loops
+    if (lines.length > 20 || normalized.length > 2000) {
+      editor.textContent = '';
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < lines.length; i += 1) {
+        const p = document.createElement('p');
+        if (lines[i].length > 0) p.textContent = lines[i];
+        else p.appendChild(document.createElement('br'));
+        frag.appendChild(p);
+      }
+      editor.appendChild(frag);
+      moveCaretToEnd(editor);
+      editor.dispatchEvent(makeInputEvent('input', 'insertFromPaste', normalized));
+      editor.dispatchEvent(new Event('change', { bubbles: true }));
+      return getEditorPlainText(editor);
+    }
+
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (line.length > 0) {
@@ -217,18 +235,35 @@
     return true;
   }
 
+  function inferMimeFromName(name, fallbackMime) {
+    const lower = String(name || '').toLowerCase();
+    if (lower.endsWith('.md')) return 'text/markdown';
+    if (lower.endsWith('.txt') || lower.endsWith('.java') || lower.endsWith('.ts') || lower.endsWith('.tsx') || lower.endsWith('.sql') || lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'text/plain';
+    if (lower.endsWith('.js') || lower.endsWith('.mjs')) return 'text/javascript';
+    if (lower.endsWith('.json')) return 'application/json';
+    if (lower.endsWith('.xml')) return 'application/xml';
+    if (lower.endsWith('.csv')) return 'text/csv';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.png')) return 'image/png';
+    return fallbackMime || 'application/octet-stream';
+  }
+
   function base64ToFile(base64, name, mimeType) {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) {
       bytes[i] = binary.charCodeAt(i);
     }
-    return new File([bytes], name || 'image.png', { type: mimeType || 'image/png' });
+    const resolvedMime = inferMimeFromName(name, mimeType);
+    return new File([bytes], name || 'attachment.txt', { type: resolvedMime });
   }
 
   function countImagePreviews() {
     return document.querySelectorAll(
-      'uploader-file-preview, .file-preview, [class*="file-preview"], [class*="image-preview"], [data-test-id*="image-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"]',
+      'uploader-file-preview, .file-preview, [class*="file-preview"], [class*="file-chip"], [class*="image-preview"], [data-test-id*="image-preview"], [data-test-id*="file-preview"], .input-area-container img[src^="blob:"], .input-area-container img[src^="data:"]',
     ).length;
   }
 

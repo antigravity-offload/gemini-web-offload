@@ -26,10 +26,10 @@ function parseArgs(argv) {
     else if (a === '--promptFile') out.promptFile = argv[++i] || '';
     else if (a === '--model') out.model = argv[++i] || '';
     else if (a === '--outputPath') out.outputPath = argv[++i] || '';
-    else if (a === '--image' || a === '--imagePath') {
+    else if (a === '--image' || a === '--imagePath' || a === '--file' || a === '--filePath') {
       const p = argv[++i];
       if (p) out.imagePaths.push(p);
-    } else if (a === '--images') {
+    } else if (a === '--images' || a === '--files') {
       const raw = argv[++i] || '';
       for (const p of raw.split(',').map((s) => s.trim()).filter(Boolean)) {
         out.imagePaths.push(p);
