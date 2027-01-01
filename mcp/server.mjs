@@ -36,6 +36,24 @@ const EXT_TO_MIME = {
   '.yaml': 'text/yaml',
   '.csv': 'text/csv',
   '.pdf': 'application/pdf',
+  '.patch': 'text/plain',
+  '.diff': 'text/plain',
+  '.log': 'text/plain',
+  '.sh': 'text/plain',
+  '.ps1': 'text/plain',
+  '.bat': 'text/plain',
+  '.py': 'text/plain',
+  '.go': 'text/plain',
+  '.rs': 'text/plain',
+  '.c': 'text/plain',
+  '.cpp': 'text/plain',
+  '.h': 'text/plain',
+  '.css': 'text/css',
+  '.html': 'text/html',
+  '.toml': 'text/plain',
+  '.ini': 'text/plain',
+  '.properties': 'text/plain',
+  '.svg': 'image/svg+xml',
 };
 
 function loadLocalImages(imagePaths) {
@@ -48,7 +66,7 @@ function loadLocalImages(imagePaths) {
       throw new Error(`Image file not found: ${resolved}`);
     }
     const ext = path.extname(resolved).toLowerCase();
-    const mimeType = EXT_TO_MIME[ext] || 'image/png';
+    const mimeType = EXT_TO_MIME[ext] || 'text/plain';
     const buf = fs.readFileSync(resolved);
     out.push({
       name: path.basename(resolved),
